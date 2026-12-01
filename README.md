@@ -1,13 +1,62 @@
 # TouchDesigner Slamtec Lidar CHOP
 
-C++ CHOP targeting **TouchDesigner 2025.33230**, macOS arm64 and Windows x64.
-This fork adds the RPLIDAR C1 receive path while retaining the A-series/S-series
-motor policies and serial/TCP/UDP transports.
+Cross-platform C++ CHOP for **TouchDesigner 2025.33230** (macOS arm64 and Windows x64).
+This fork adds the **RPLIDAR C1** receive path and a non-blocking, bounded receiver worker while retaining A-series/S-series motor policies and Serial/TCP/UDP transports.
 
-## Build
+## Quick Start
 
-Requires CMake 3.22+, Git, and Xcode Command Line Tools on Mac or Visual Studio
-2022 with Desktop development with C++ on Windows.
+1. Download or [build](#building-from-source) the plugin:
+   - **macOS arm64**: `dist/SlamtecCHOP.plugin`
+   - **Windows x64**: `dist/SlamtecCHOP.dll`
+2. Load it in a **CPlusPlus CHOP**, or install it as a custom operator (`Slamtec`) via TouchDesigner's normal plugin workflow. Keep `dist/licenses/rplidar_sdk/LICENSE` when redistributing.
+3. Configure connection parameters **before** enabling `Active` (defaults **off**):
+   - **RPLIDAR C1 (Serial)**: set `COM Port` (e.g. `/dev/cu.SLAB_USBtoUART` on macOS or `COM5` on Windows), set `Baudrate` to **460800**, and leave `Standart Mode` **off** so the device's reported typical mode (such as `DenseBoost`) is selected.
+   - **Network (TCP/UDP)**: toggle `Serial / TCP` on, choose `TCP / UDP`, and enter a numeric IPv4 or IPv6 address and port (hostname resolution is excluded to keep setup bounded).
+4. Toggle `Active` **on**.
+
+## Parameters
+
+Parameters marked **Locked when Active** are disabled while `Active` is on; deactivate the CHOP to change them. Parameter names (including `Standartmode`) and channel names are preserved for compatibility with existing `.toe` files.
+
+### Lidar Settings
+
+| Name | Label | Default | Notes |
+| --- | --- | --- | --- |
+| `Active` | Active | Off | Starts/stops the receiver worker. |
+| `Standartmode` | Standart Mode | Off | Off selects the device's reported typical scan mode; on selects standard measurement mode. Locked when Active. |
+
+### Connection Settings
+
+| Name | Label | Default | Notes |
+| --- | --- | --- | --- |
+| `Connectiontype` | Serial / TCP | Off (Serial) | Off = Serial, On = Network (TCP or UDP). Locked when Active. |
+| `Comport` | COM Port | `/dev/cu.SLAB_USBtoUART` (macOS) / `COM3` (Windows) | Serial device path or COM port. Active only in Serial mode; locked when Active. |
+| `Baudrate` | Baudrate | `1000000` | Menu: `115200`, `256000`, `460800`, `1000000` (bounds-checked). Active only in Serial mode; locked when Active. |
+| `Networktype` | TCP / UDP | On (UDP) | Off = TCP, On = UDP. Active only in Network mode; locked when Active. |
+| `Ipaddress` | IP Address | `192.168.11.2` | Numeric IPv4 or IPv6 address only. Active only in Network mode; locked when Active. |
+| `Ipport` | Network port | `8089` | Network port number. Active only in Network mode; locked when Active. |
+
+### Output Settings
+
+| Name | Label | Default | Notes |
+| --- | --- | --- | --- |
+| `Precision` | Precision | `2` | Integer `1`–`4`; outputs `360 * Precision` angular bins (`360`–`1440` samples at `1 / Precision` degrees). Locked when Active. |
+| `Quality` | Quality Check | Off | Opt-in filter keeping only nodes with `flag >= 2` and `quality >= 150`. |
+| `Distance` | Distance (m) | `0` – `40` | Min/max distance filter in **metres** (clamped >= 0). |
+| `Coordsystem` | Coordinate System | `Polar` | `Polar` or `Cartesian`. |
+
+## Outputs and Diagnostics
+
+- **CHOP channels**:
+  - **Polar**: `angle`, `distance`, `quality`, `flag`
+  - **Cartesian**: `x`, `y`, `quality`, `flag`
+- **Units**: `angle` is in degrees; `distance`, `x`, and `y` are in **millimetres** (retaining quarter-mm SDK conversion).
+- **Sweep semantics**: Each complete sweep replaces the previous sweep and zeroes `distance`/`quality`/`flag` (and Cartesian `x`/`y`) in empty bins while keeping each bin's Polar `angle`. When inactive, disconnected, obsolete-generation, or stale (`scanAgeMs > 500`), all channels output `-1` so partial or old sweeps are never mistaken for live readings.
+- **Diagnostics**: Attach an **Info CHOP** or **Info DAT** for connection state, `scanAgeMs`, drop/timeout/error/reconnect counters, device metadata, scan modes, and motor policy. See [Architecture and Reference](https://github.com/joshuahhn/SlamtecCHOP/blob/main/docs/architecture.md) for the full channel and row tables.
+
+## Building from Source
+
+Requires **CMake 3.22+**, **Git**, and either **Xcode Command Line Tools** (macOS) or **Visual Studio 2022** with *Desktop development with C++* (Windows).
 
 ```sh
 git clone --recurse-submodules https://github.com/joshuahhn/SlamtecCHOP.git
@@ -15,7 +64,7 @@ cd SlamtecCHOP
 git submodule update --init --recursive
 ```
 
-Mac arm64:
+### macOS arm64
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 -DBUILD_TESTING=ON
@@ -24,7 +73,9 @@ ctest --test-dir build --output-on-failure --no-tests=error
 cmake --install build --prefix dist
 ```
 
-Windows x64, from a Visual Studio developer terminal:
+### Windows x64
+
+Run from a Visual Studio 2022 Developer Command Prompt / PowerShell:
 
 ```powershell
 cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DBUILD_TESTING=ON
@@ -33,125 +84,63 @@ ctest --test-dir build -C Release --output-on-failure --no-tests=error
 cmake --install build --config Release --prefix dist
 ```
 
-Outputs: `dist/SlamtecCHOP.plugin` on Mac; `dist/SlamtecCHOP.dll` on Windows.
-Select that file in a CPlusPlus CHOP, or install it as a custom operator using
-TouchDesigner's normal plugin workflow. Keep the accompanying SDK license when
-redistributing. The operator type remains `Slamtec`.
+Outputs are installed to `dist/`:
 
-Pull requests build the test merge commit on Windows. To verify that commit on
-Mac, replace `WINDOWS_ARTIFACT_COMMIT_SHA` with the full SHA from the Windows
-artifact name and run these commands in a clean checkout.
+- `dist/SlamtecCHOP.plugin` (macOS) or `dist/SlamtecCHOP.dll` (Windows)
+- `dist/licenses/rplidar_sdk/LICENSE`
+- `dist/README.md`
 
-```sh
-commit=WINDOWS_ARTIFACT_COMMIT_SHA
-git fetch origin "$commit"
-git switch --detach "$commit"
-git submodule update --init --recursive
+### Build Options and Targets
+
+CMake requires C++17, enforces 64-bit on Windows (`-A x64`), verifies that `third_party/rplidar_sdk` is clean at the pinned commit, and applies `cmake/sdk-safety.patch` to a build-directory copy (`build/sdk-source/`) without mutating the submodule.
+
+| Option | Default | Notes |
+| --- | --- | --- |
+| `BUILD_TESTING` | `ON` (via CTest) | Builds `receiver_tests` and registers it with CTest. |
+| `CMAKE_OSX_ARCHITECTURES` | `arm64` (macOS) | Target architecture for TouchDesigner on Apple Silicon. |
+| `CMAKE_OSX_DEPLOYMENT_TARGET` | *(toolchain default)* | Set `14.0` to match CI release builds. |
+| `SLAMTEC_SANITIZER` | `""` | Optional `address` or `thread` on non-MSVC builds (use with Debug for diagnostics; load the Release plugin into TD). |
+
+Main targets:
+- `SlamtecCHOP` — TouchDesigner C++ CHOP plugin (`.plugin` bundle on macOS, `.dll` on Windows).
+- `slamtec_receiver` — thread-safe worker, scan binning, and `LatestMailbox` handoff (`drvlogic/Receiver.cpp`).
+- `slamtec_device` — SDK backend and non-blocking network channel (`drvlogic/RPLidarDevice.cpp`, `drvlogic/NetworkChannel.cpp`).
+- `rplidar_sdk` — static library built from the patched build copy of `third_party/rplidar_sdk`.
+- `receiver_tests` — unit, protocol fixture, and TCP/UDP loopback test executable (`tests/receiver_tests.cpp`).
+
+## Project Structure
+
+```text
+SlamtecCHOP/
+├── SlamtecCHOP.{h,cpp}        # TouchDesigner CHOP entry points, cook, Info CHOP/DAT
+├── Parameters.{h,cpp}         # CHOP parameter definitions and evaluators
+├── TDHeaders.h                # Scoped vendor-header wrapper for TD 2025.33230 C++ SDK headers
+├── drvlogic/
+│   ├── Receiver.{h,cpp}       # Worker thread, generations, backoff, scan binning, LatestMailbox
+│   ├── RPLidarDevice.{h,cpp}  # SDK backend, motor policies, finite-timeout guarded channel
+│   └── NetworkChannel.cpp     # Non-blocking numeric IPv4/IPv6 TCP/UDP channel
+├── tests/
+│   └── receiver_tests.cpp     # Receiver, C1/legacy protocol fixture, and loopback tests
+├── cmake/
+│   ├── Info.plist.in          # macOS .plugin bundle metadata
+│   └── sdk-safety.patch       # Safety/timeout patch applied to the build copy of the SDK
+├── third_party/
+│   └── rplidar_sdk/           # Pinned Slamtec RPLIDAR SDK submodule (99478e5)
+├── docs/
+│   ├── architecture.md        # Lifecycle, timeouts, Info CHOP/DAT tables, SDK/compiler policy
+│   └── development.md         # Sanitizers, CI workflow, validation status, benchmarking notes
+├── .github/workflows/
+│   └── build.yml              # GitHub Actions build, test, and artifact packaging
+└── CMakeLists.txt             # Cross-platform CMake build and install configuration
 ```
 
-Use fresh `build` and `dist` directories. Keep the checkout SHA, CTest log, and
-package SHA-256 with the Mac build evidence.
+> `Debug/` and `libs/` are legacy upstream Windows artifacts kept for historical reference; the CMake build compiles everything from source and does not link against them.
 
-For sanitizer checks on Mac, configure a separate build with
-`-DCMAKE_BUILD_TYPE=Debug -DSLAMTEC_SANITIZER=address` or
-`-DSLAMTEC_SANITIZER=thread`, then build and run CTest as above. These test builds
-are for diagnostics; load the Release plugin into TD.
+## Documentation
 
-## Use and compatibility
+- [Architecture and Reference](https://github.com/joshuahhn/SlamtecCHOP/blob/main/docs/architecture.md) — receive worker lifecycle, timeouts, motor policies, Info CHOP/DAT tables, and SDK/header build policy.
+- [Development and Validation](https://github.com/joshuahhn/SlamtecCHOP/blob/main/docs/development.md) — tests, sanitizers, CI workflow, cross-platform verification, validation history, and benchmarking notes.
 
-`Active` defaults **off**. Set the device's port and baud rate before enabling it.
-For C1, select **460800**, and leave `Standartmode` off to select the device's
-reported typical mode. All four baud menu entries share one bounds-checked
-mapping: 115200, 256000, 460800, 1000000. Network connections accept numeric IPv4
-or IPv6 addresses; hostname resolution is excluded to keep setup bounded.
-
-Parameter names (including `Standartmode`) and channel names remain unchanged:
-`angle`, `distance`, `quality`, `flag`, or Cartesian `x`, `y`, `quality`, `flag`.
-Distance and Cartesian coordinates are **millimetres**, retaining quarter-mm SDK
-conversion. `Precision` 1–4 gives 360–1440 bins at `1 / Precision` degrees.
-The `Distance` parameter is in metres; opt-in `Quality` retains the previous
-`flag >= 2` and `quality >= 150` thresholds.
-
-Each successful complete sweep replaces the previous sweep and clears empty
-bins to zero. Inactive, disconnected, obsolete-generation or stale (>500 ms)
-output is -1. This prevents partial/failed reads and old sweeps being mistaken
-for fresh measurements. The legacy `Random` Info CHOP channel is retained as 0.
-
-## Receive lifecycle and source
-
-One joinable worker owns SDK setup, read, stop, reconnect and destruction. TD
-cook submits requests with `try_lock` and consumes a preallocated three-slot
-latest snapshot; it does not wait for SDK I/O. Pending snapshots can be replaced,
-with drop diagnostics. Connection changes cancel the previous generation and
-retire it before a new session. First-scan/stall deadlines are 5 s/2 s; retries
-back off from 250 ms to 4 s. OP destruction requests cancellation and joins the
-worker before releasing its resources.
-
-Application waits are finite: SDK queries 500 ms, reads/RX waits 100 ms, network
-connect 500 ms and sends 100 ms. Cancellation is checked during setup and socket
-connect. Native serial-driver open/ioctl and Windows cancellation completion
-still depend on the OS driver; hardware unplug/shutdown tests remain necessary.
-C1 reporting no motor-control capability receives no legacy DTR/default motor
-commands. Legacy DTR and advertised PWM/RPM startup/shutdown remain supported.
-
-Info CHOP/DAT expose state, sequence, `scanAgeMs`, dropped snapshots, timeouts,
-errors, reconnects, capacity hits, invalid nodes, scan modes and motor policy.
-`scanAgeMs` measures time since the worker accepted a complete sweep, not a
-sensor timestamp or USB transport latency. An 8192-node capacity hit warns of
-possible truncation.
-
-The SDK submodule is pinned to
-`99478e5fb90de3b4a6db0080acacd373f8b36869`.
-[`cmake/sdk-safety.patch`](cmake/sdk-safety.patch) is applied to a **build copy**:
-finite timeout forwarding; bounded/NUL-terminated metadata and protocol payloads;
-capability-aware motor startup; channel-open/partial-write error propagation;
-serial startup/write safety; bounded RX queue; and synchronized SDK
-receive/decode/teardown state. The source submodule stays unchanged. TD headers
-come from the 2025.33230 CHOP sample (API 10/common 3), with license and ABI checks
-retained; trailing-whitespace corrections are cosmetic. `TDHeaders.h` scopes
-the explicitly approved vendor-header warning exceptions to those includes.
-Our source and tests retain `-Wall -Wextra -Wpedantic -Werror` / `/W4 /WX`.
-
-## Validation status
-
-Local macOS arm64 Release build, CTest, AddressSanitizer and ThreadSanitizer pass.
-Tests cover concurrent latest handoff, malformed/bounded scans, generation and
-output updates, blocked connect/read cancellation, retry/stall/timeout paths,
-worker ownership, real SDK protocol fixtures for C1/legacy DTR/PWM/RPM,
-normal-scan decoding/overflow, and TCP/UDP loopback. Bundle metadata/exports and
-1000 inactive exported-ABI create/destroy cycles pass outside the TD host.
-
-Mac arm64 and Windows x64 build/test/package jobs both passed in
-[GitHub Actions run 38351988988](https://github.com/joshuahhn/SlamtecCHOP/actions/runs/38351988988)
-at code revision `aaf3c52`. The Windows job used **MSVC 19.44.35229.0** and ran the
-same receiver/protocol/loopback test executable. Both jobs uploaded plugin
-artifacts. [The workflow](.github/workflows/build.yml) retains strict checks.
-TouchDesigner 2025.33230 on macOS arm64 passed a UDP loopback test with
-synthetic scans. The test covered Polar and Cartesian output at precision 1–4,
-Info CHOP and DAT, and the stale and inactive output paths.
-
-On Windows x64, TouchDesigner 2025.33230 read a C1M1 with firmware 1.01 and
-hardware revision 18 over COM5 at 460800 baud. The device reported DenseBoost
-as its typical mode. The CHOP decoded new sweeps after each activation and
-returned `-1` on all four channels after each deactivation. COM5 accepted a new
-device-info query after the second stop.
-
-The C1 protocol test runs the pinned SDK against synthetic serial responses.
-It covers DenseBoost and Standard as reported typical modes, decoded CHOP
-bins, STOP, and reconnect without legacy motor commands. A separate UDP
-loopback test verified DenseBoost Polar and Cartesian output in the Windows
-TouchDesigner host.
-
-No real-C1 performance improvement or original crash root cause is claimed.
-The uncorrected `f26f13b` baud table is broken and is **not a safe C1 benchmark
-reference**. Before a physical performance
-comparison, record a working reference with a corrected bounds-checked baud
-mapping and identical baud/mode/settings; document any additional corrections and the exact
-reference revision. An official SDK receiver can provide acquisition-only
-comparison, not a TD cook baseline. Alternatively, replay identical recorded
-input into both cook paths and label the result **synthetic**. No physical
-performance claim is valid until a viable matching reference is established.
-Live stability checks cover unplug/replug, Active toggles, OP deletion, plugin
-reload and TD shutdown; record cook p95/p99, CPU, host scan age and drop counts.
+## Credits
 
 Original plugin by Vasily Betin. [Support the original author](https://www.buymeacoffee.com/vasilyonl).
