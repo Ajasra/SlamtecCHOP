@@ -23,8 +23,7 @@ inline constexpr std::array<const char*, 4> BaudNames{"115200", "256000", "46080
 int baudFromMenu(int index) noexcept;
 
 enum class Transport { Serial, Tcp, Udp };
-enum class State { Idle, Connecting, Streaming, Backoff, Stopping };
-const char* stateName(State state) noexcept;
+enum class State { Idle, Connecting, Streaming, Backoff };
 
 struct Connection {
     Transport transport = Transport::Serial;

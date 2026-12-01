@@ -8,9 +8,7 @@ pending; protocol fixtures are not hardware certification.
 ## Build
 
 Requires CMake 3.22+, Git, and Xcode Command Line Tools on Mac or Visual Studio
-2022 with Desktop development with C++ on Windows. CMake is the maintained build
-entry point; the original `.sln`/`.vcxproj` files are historical and reference the
-old source/SDK layout.
+2022 with Desktop development with C++ on Windows.
 
 ```sh
 git clone --recurse-submodules https://github.com/joshuahhn/SlamtecCHOP.git

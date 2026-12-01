@@ -11,17 +11,6 @@ int baudFromMenu(int index) noexcept {
     return index >= 0 && index < static_cast<int>(BaudRates.size()) ? BaudRates[index] : 0;
 }
 
-const char* stateName(State state) noexcept {
-    switch (state) {
-    case State::Idle: return "Inactive";
-    case State::Connecting: return "Connecting";
-    case State::Streaming: return "Streaming";
-    case State::Backoff: return "Retrying";
-    case State::Stopping: return "Stopping";
-    }
-    return "Unknown";
-}
-
 bool Connection::operator==(const Connection& other) const noexcept {
     return transport == other.transport && address == other.address &&
            baudOrPort == other.baudOrPort && standardMode == other.standardMode;

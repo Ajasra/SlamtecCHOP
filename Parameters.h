@@ -12,9 +12,6 @@ constexpr static char PageMainName[] = "Lidar Settings";
 constexpr static char PageConnectionsName[] = "Connection Settings";
 constexpr static char PageOutputName[] = "Output Settings";
 
-constexpr static char DefaultName[] = "Default";
-constexpr static char DefaultLabel[] = "Run with Default Settings";
-
 constexpr static char StandartModeName[] = "Standartmode";
 constexpr static char StandartModeLabel[] = "Standart Mode";
 
@@ -38,12 +35,6 @@ constexpr static char IpLabel[] = "IP Address";
 
 constexpr static char NetworkPortName[] = "Ipport";
 constexpr static char NetworkPortLabel[] = "Network port";
-
-constexpr static char SpeedName[] = "Motorspeed";
-constexpr static char SpeedLabel[] = "Motor Speed";
-
-constexpr static char SetSpeedName[] = "Setspeed";
-constexpr static char SetSpeedLabel[] = "Set Speed";
 
 constexpr static char CoordsName[] = "Coordsystem";
 constexpr static char CoordsLabel[] = "Coordinate System";
@@ -84,7 +75,6 @@ public:
 	static int				evalConnectionType(const OP_Inputs* input);
 	static int				evalNetworkType(const OP_Inputs* input);
 	
-	static int				evalMotorSpeed(const OP_Inputs* input);
 	static int				evalPrecision(const OP_Inputs* input);
 
 	// Coordinate system
