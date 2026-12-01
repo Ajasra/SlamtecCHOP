@@ -21,12 +21,7 @@ std::string failure(const char* operation, sl_result result) {
 
 std::unique_ptr<sl::IChannel> openChannel(const Connection& config, const Cancellation& cancellation) {
     if (config.transport != Transport::Serial) return makeNetworkChannel(config, cancellation);
-    sl::Result<sl::IChannel*> result = SL_RESULT_OPERATION_FAIL;
-    switch (config.transport) {
-    case Transport::Serial: result = sl::createSerialPortChannel(config.address, config.baudOrPort); break;
-    case Transport::Tcp:
-    case Transport::Udp: break;
-    }
+    auto result = sl::createSerialPortChannel(config.address, config.baudOrPort);
     return result ? std::unique_ptr<sl::IChannel>(*result) : nullptr;
 }
 

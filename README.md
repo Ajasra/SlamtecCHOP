@@ -2,15 +2,12 @@
 
 C++ CHOP targeting **TouchDesigner 2025.33230**, macOS arm64 and Windows x64.
 This fork adds the RPLIDAR C1 receive path while retaining the A-series/S-series
-motor policies and serial/TCP/UDP transports. Hardware compatibility is still
-pending; protocol fixtures are not hardware certification.
+motor policies and serial/TCP/UDP transports.
 
 ## Build
 
 Requires CMake 3.22+, Git, and Xcode Command Line Tools on Mac or Visual Studio
-2022 with Desktop development with C++ on Windows. CMake is the maintained build
-entry point; the original `.sln`/`.vcxproj` files are historical and reference the
-old source/SDK layout.
+2022 with Desktop development with C++ on Windows.
 
 ```sh
 git clone --recurse-submodules https://github.com/joshuahhn/SlamtecCHOP.git
@@ -115,11 +112,27 @@ Mac arm64 and Windows x64 build/test/package jobs both passed in
 at code revision `aaf3c52`. The Windows job used **MSVC 19.44.35229.0** and ran the
 same receiver/protocol/loopback test executable. Both jobs uploaded plugin
 artifacts. [The workflow](.github/workflows/build.yml) retains strict checks.
-TD-host and all physical-device tests are pending. No real-C1 performance improvement or original crash root cause is
-claimed. The uncorrected `f26f13b` baud table is broken and is **not a safe C1
-benchmark reference**. Before a physical performance comparison, establish and
-record a working reference with a corrected bounds-checked baud mapping and
-identical baud/mode/settings; document any additional corrections and the exact
+TouchDesigner 2025.33230 on macOS arm64 passed a UDP loopback test with
+synthetic scans. The test covered Polar and Cartesian output at precision 1–4,
+Info CHOP and DAT, and the stale and inactive output paths.
+
+On Windows x64, TouchDesigner 2025.33230 read a C1M1 with firmware 1.01 and
+hardware revision 18 over COM5 at 460800 baud. The device reported DenseBoost
+as its typical mode. The CHOP decoded new sweeps after each activation and
+returned `-1` on all four channels after each deactivation. COM5 accepted a new
+device-info query after the second stop.
+
+The C1 protocol test runs the pinned SDK against synthetic serial responses.
+It covers DenseBoost and Standard as reported typical modes, decoded CHOP
+bins, STOP, and reconnect without legacy motor commands. A separate UDP
+loopback test verified DenseBoost Polar and Cartesian output in the Windows
+TouchDesigner host.
+
+No real-C1 performance improvement or original crash root cause is claimed.
+The uncorrected `f26f13b` baud table is broken and is **not a safe C1 benchmark
+reference**. Before a physical performance
+comparison, record a working reference with a corrected bounds-checked baud
+mapping and identical baud/mode/settings; document any additional corrections and the exact
 reference revision. An official SDK receiver can provide acquisition-only
 comparison, not a TD cook baseline. Alternatively, replay identical recorded
 input into both cook paths and label the result **synthetic**. No physical
