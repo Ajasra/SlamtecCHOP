@@ -1,0 +1,87 @@
+name: Build and test
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: >-
+          ${{ fromJSON(github.event_name == 'pull_request'
+            && '["windows-2022"]'
+            || '["macos-15","windows-2022"]') }}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        id: checkout
+        with:
+          submodules: recursive
+      - name: Record source and runner
+        shell: bash
+        env:
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          mkdir -p evidence
+          {
+            printf 'Checkout SHA: %s\n' "$(git rev-parse HEAD)"
+            printf 'Tree SHA: %s\n' "$(git rev-parse 'HEAD^{tree}')"
+            printf 'Event: %s %s %s\n' "$GITHUB_EVENT_NAME" "$GITHUB_REF" "$GITHUB_SHA"
+            printf 'Workflow SHA: %s\n' "$GITHUB_WORKFLOW_SHA"
+            if [[ -n "$PR_HEAD_SHA" ]]; then
+              printf 'PR head SHA: %s\nPR base SHA: %s\n' "$PR_HEAD_SHA" "$PR_BASE_SHA"
+            fi
+            printf 'Runner image: %s %s\n' "$ImageOS" "$ImageVersion"
+            git submodule status --recursive
+            cmake --version
+          } > evidence/source.txt
+      - name: Configure Mac arm64
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 \
+            -DBUILD_TESTING=ON 2>&1 | tee evidence/configure.log
+      - name: Configure Windows MSVC x64
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          cmake -S . -B build -G 'Visual Studio 17 2022' -A x64 \
+            -DBUILD_TESTING=ON 2>&1 | tee evidence/configure.log
+      - name: Build
+        run: cmake --build build --config Release --parallel 4
+      - name: Test
+        run: ctest --test-dir build -C Release --output-on-failure --no-tests=error
+      - name: Package
+        run: cmake --install build --config Release --prefix dist
+      - name: Verify Mac architecture and deployment target
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          plugin=dist/SlamtecCHOP.plugin/Contents/MacOS/SlamtecCHOP
+          xcrun lipo -archs "$plugin" | tee evidence/architecture.txt
+          xcrun vtool -show-build "$plugin" | tee evidence/mach-o.txt
+          test "$(cat evidence/architecture.txt)" = arm64
+          test "$(awk '$1 == "minos" { print $2 }' evidence/mach-o.txt)" = 14.0
+      - uses: actions/upload-artifact@v4
+        id: package
+        with:
+          name: SlamtecCHOP-${{ runner.os }}-${{ steps.checkout.outputs.commit }}-TD2025.33230
+          path: dist/
+          if-no-files-found: error
+      - name: Record package digest and test log
+        shell: bash
+        env:
+          PACKAGE_DIGEST: ${{ steps.package.outputs.artifact-digest }}
+        run: |
+          printf '%s\n' "$PACKAGE_DIGEST" > evidence/package-sha256.txt
+          cp build/Testing/Temporary/LastTest.log evidence/ctest.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SlamtecCHOP-evidence-${{ runner.os }}-${{ steps.checkout.outputs.commit }}
+          path: evidence/
+          if-no-files-found: error
