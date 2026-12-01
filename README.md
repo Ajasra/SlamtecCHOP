@@ -18,18 +18,18 @@ git submodule update --init --recursive
 Mac arm64:
 
 ```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DBUILD_TESTING=ON
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 -DBUILD_TESTING=ON
 cmake --build build --parallel
-ctest --test-dir build --output-on-failure
+ctest --test-dir build --output-on-failure --no-tests=error
 cmake --install build --prefix dist
 ```
 
 Windows x64, from a Visual Studio developer terminal:
 
 ```powershell
-cmake -S . -B build -A x64 -DBUILD_TESTING=ON
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DBUILD_TESTING=ON
 cmake --build build --config Release --parallel
-ctest --test-dir build -C Release --output-on-failure
+ctest --test-dir build -C Release --output-on-failure --no-tests=error
 cmake --install build --config Release --prefix dist
 ```
 
@@ -37,6 +37,20 @@ Outputs: `dist/SlamtecCHOP.plugin` on Mac; `dist/SlamtecCHOP.dll` on Windows.
 Select that file in a CPlusPlus CHOP, or install it as a custom operator using
 TouchDesigner's normal plugin workflow. Keep the accompanying SDK license when
 redistributing. The operator type remains `Slamtec`.
+
+Pull requests build the test merge commit on Windows. To verify that commit on
+Mac, replace `WINDOWS_ARTIFACT_COMMIT_SHA` with the full SHA from the Windows
+artifact name and run these commands in a clean checkout.
+
+```sh
+commit=WINDOWS_ARTIFACT_COMMIT_SHA
+git fetch origin "$commit"
+git switch --detach "$commit"
+git submodule update --init --recursive
+```
+
+Use fresh `build` and `dist` directories. Keep the checkout SHA, CTest log, and
+package SHA-256 with the Mac build evidence.
 
 For sanitizer checks on Mac, configure a separate build with
 `-DCMAKE_BUILD_TYPE=Debug -DSLAMTEC_SANITIZER=address` or
