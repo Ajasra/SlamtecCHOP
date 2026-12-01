@@ -198,6 +198,45 @@ template<class T> void append(std::vector<sl_u8>& bytes, const T& value) {
     const auto* begin = reinterpret_cast<const sl_u8*>(&value);
     bytes.insert(bytes.end(), begin, begin + sizeof(value));
 }
+enum class C1Stream { None, Standard, DenseBoost };
+
+constexpr int C1StandardMode = 0;
+constexpr int C1DenseBoostMode = 1;
+constexpr int C1PointsPerScan = 480;
+constexpr int C1MarkerSample = C1PointsPerScan / 4; // 90 degrees
+
+void appendC1StandardStream(std::vector<sl_u8>& bytes, sl_u16 markerMm) {
+    bytes = {0xa5, 0x5a, 5, 0, 0, 0x40, 0x81};
+    for (int i = 0; i <= C1PointsPerScan; ++i) {
+        const int sample = i % C1PointsPerScan;
+        bytes.push_back(static_cast<sl_u8>(200 | (sample == 0 ? 1 : 2)));
+        append(bytes, static_cast<sl_u16>(sample * 96 + 1)); // 0.75 degrees per node, Q6 + check bit
+        append(bytes, static_cast<sl_u16>(sample == C1MarkerSample ? markerMm * 4 + 1 : 2000));
+    }
+}
+
+void appendC1DenseStream(std::vector<sl_u8>& bytes, sl_u16 markerMm) {
+    // S/C protocol v2.8: descriptor 0x85, then repeated 84-byte capsules.
+    // Each capsule has a Q6 start angle and 40 little-endian millimetre ranges.
+    bytes = {0xa5, 0x5a, 84, 0, 0, 0x40, 0x85};
+    constexpr int pointsPerCapsule = 40;
+    constexpr int capsulesPerScan = C1PointsPerScan / pointsPerCapsule;
+    for (int i = 0; i <= 3 * capsulesPerScan; ++i) {
+        const int angle = (15 + i * 30) % 360;
+        const auto offset = bytes.size();
+        bytes.insert(bytes.end(), {0, 0});
+        append(bytes, static_cast<sl_u16>(angle * 64 | (i == 0 ? 0x8000 : 0)));
+        for (int point = 0; point < pointsPerCapsule; ++point) {
+            const int sample = (angle * 4 / 3 + point) % C1PointsPerScan;
+            append(bytes, static_cast<sl_u16>(sample == C1MarkerSample ? markerMm : 500));
+        }
+        sl_u8 checksum = 0;
+        for (std::size_t j = offset + 2; j < bytes.size(); ++j) checksum ^= bytes[j];
+        bytes[offset] = static_cast<sl_u8>(0xa0 | (checksum & 0xf));
+        bytes[offset + 1] = static_cast<sl_u8>(0x50 | (checksum >> 4));
+    }
+}
+
 struct ProtocolState {
     std::mutex mutex;
     std::condition_variable wake;
@@ -206,6 +245,7 @@ struct ProtocolState {
     std::vector<bool> dtr;
     std::vector<sl_u16> speeds;
     sl_u8 model = 0x41;
+    C1Stream c1Stream = C1Stream::None;
     bool pwm = false, openOk = true, silent = false, shortWrite = false, shortSpeed = false, legacy = false, badMac = false;
     bool malformedCount = false, invalidTypical = false, negativeRead = false;
     std::atomic<int> opens{0}, closes{0}, destroys{0};
@@ -254,6 +294,10 @@ public:
         if (command == SL_LIDAR_CMD_GET_DEVICE_INFO) {
             sl_lidar_response_device_info_t info{};
             info.model = state_->model; info.firmware_version = state_->legacy ? 0x0110 : 0x0210;
+            if (state_->c1Stream != C1Stream::None) {
+                info.firmware_version = 0x0101;
+                info.hardware_version = 18;
+            }
             append(payload, info); reply(SL_LIDAR_ANS_TYPE_DEVINFO, payload);
         } else if (command == SL_LIDAR_CMD_GET_DEVICE_HEALTH) {
             sl_lidar_response_device_health_t health{}; append(payload, health); reply(SL_LIDAR_ANS_TYPE_DEVHEALTH, payload);
@@ -267,6 +311,10 @@ public:
             append(payload, flag); reply(SL_LIDAR_ANS_TYPE_ACC_BOARD_FLAG, payload);
         } else if (command == SL_LIDAR_CMD_GET_LIDAR_CONF && size >= 7) {
             sl_u32 type = 0; std::memcpy(&type, bytes + 3, sizeof(type)); append(payload, type);
+            if (state_->c1Stream != C1Stream::None && appendC1ModeConfig(payload, type, bytes, size)) {
+                reply(SL_LIDAR_ANS_TYPE_GET_LIDAR_CONF, payload);
+                return static_cast<int>(size);
+            }
             switch (type) {
             case SL_LIDAR_CONF_SCAN_MODE_COUNT: append(payload, static_cast<sl_u16>(state_->malformedCount ? 65535 : 3)); break;
             case SL_LIDAR_CONF_SCAN_MODE_TYPICAL: append(payload, static_cast<sl_u16>(state_->invalidTypical ? 99 : 2)); break;
@@ -287,6 +335,22 @@ public:
             reply(SL_LIDAR_ANS_TYPE_GET_LIDAR_CONF, payload);
         } else if ((command == SL_LIDAR_CMD_SET_MOTOR_PWM || command == SL_LIDAR_CMD_HQ_MOTOR_SPEED_CTRL) && size >= 5) {
             sl_u16 speed = 0; std::memcpy(&speed, bytes + 3, sizeof(speed)); state_->speeds.push_back(speed);
+        } else if (state_->c1Stream != C1Stream::None && command == SL_LIDAR_CMD_STOP) {
+            state_->streamStarted = false;
+            state_->incoming.clear();
+        } else if (state_->c1Stream != C1Stream::None &&
+                   (command == SL_LIDAR_CMD_SCAN || command == SL_LIDAR_CMD_EXPRESS_SCAN)) {
+            const bool dense = state_->c1Stream == C1Stream::DenseBoost;
+            const std::array<sl_u8, 9> expressRequest{0xa5, 0x82, 5, C1DenseBoostMode, 0, 0, 0, 0, 0x23};
+            const bool expectedRequest = dense
+                ? size == expressRequest.size() && std::equal(expressRequest.begin(), expressRequest.end(), bytes)
+                : command == SL_LIDAR_CMD_SCAN && size == 2;
+            if (!expectedRequest || state_->streamStarted) return -1;
+            const auto markerMm = static_cast<sl_u16>(1000 + state_->opens.load());
+            if (dense) appendC1DenseStream(payload, markerMm);
+            else appendC1StandardStream(payload, markerMm);
+            state_->streamStarted = true;
+            enqueue(payload);
         } else if (command == SL_LIDAR_CMD_EXPRESS_SCAN && size >= 4) {
             state_->selected = bytes[3];
         }
@@ -295,7 +359,7 @@ public:
     void reply(sl_u8 type, const std::vector<sl_u8>& payload) {
         std::vector<sl_u8> bytes{0xA5, 0x5A}; append(bytes, static_cast<sl_u32>(payload.size())); bytes.push_back(type);
         bytes.insert(bytes.end(), payload.begin(), payload.end());
-        state_->incoming.insert(state_->incoming.end(), bytes.begin(), bytes.end()); state_->wake.notify_all();
+        enqueue(bytes);
     }
     static void injectScan(const std::shared_ptr<ProtocolState>& state, std::size_t count) {
         std::lock_guard<std::mutex> lock(state->mutex);
@@ -316,8 +380,86 @@ public:
         state->incoming.insert(state->incoming.end(), bytes.begin(), bytes.end()); state->wake.notify_all();
     }
 private:
+    bool appendC1ModeConfig(std::vector<sl_u8>& payload, sl_u32 type, const sl_u8* bytes, std::size_t size) {
+        switch (type) {
+        case SL_LIDAR_CONF_SCAN_MODE_COUNT: append(payload, static_cast<sl_u16>(2)); return true;
+        case SL_LIDAR_CONF_SCAN_MODE_TYPICAL:
+            append(payload, static_cast<sl_u16>(state_->c1Stream == C1Stream::DenseBoost ? C1DenseBoostMode : C1StandardMode));
+            return true;
+        default: break;
+        }
+        if (size < 10 || bytes[8] != 0 || bytes[7] > C1DenseBoostMode) return false;
+        const bool dense = bytes[7] == C1DenseBoostMode;
+        switch (type) {
+        case SL_LIDAR_CONF_SCAN_MODE_US_PER_SAMPLE: append(payload, static_cast<sl_u32>(200 * 256)); break;
+        case SL_LIDAR_CONF_SCAN_MODE_MAX_DISTANCE: append(payload, static_cast<sl_u32>((dense ? 40 : 16) * 256)); break;
+        case SL_LIDAR_CONF_SCAN_MODE_ANS_TYPE:
+            payload.push_back(dense ? SL_LIDAR_ANS_TYPE_MEASUREMENT_DENSE_CAPSULED : SL_LIDAR_ANS_TYPE_MEASUREMENT);
+            break;
+        case SL_LIDAR_CONF_SCAN_MODE_NAME:
+            if (dense) append(payload, "DenseBoost");
+            else append(payload, "Standard");
+            break;
+        default: return false;
+        }
+        return true;
+    }
+    void enqueue(const std::vector<sl_u8>& bytes) {
+        state_->incoming.insert(state_->incoming.end(), bytes.begin(), bytes.end());
+        state_->wake.notify_all();
+    }
     std::shared_ptr<ProtocolState> state_;
 };
+
+void c1TypicalSerial() {
+    // The tested C1M1 reports DenseBoost. Also exercise a device reporting Standard as typical.
+    for (const auto stream : {C1Stream::DenseBoost, C1Stream::Standard}) {
+        const bool dense = stream == C1Stream::DenseBoost;
+        const auto state = std::make_shared<ProtocolState>();
+        state->c1Stream = stream;
+        Receiver receiver([state] {
+            return makeSdkBackend([state](const Connection& config, const Cancellation&) {
+                require(config.transport == Transport::Serial && config.baudOrPort == 460800 &&
+                        config.address == "c1-fixture", "C1 startup did not request 460800 serial");
+                return std::make_unique<ProtocolChannel>(state);
+            });
+        });
+        Request request;
+        request.connection = {Transport::Serial, "c1-fixture", baudFromMenu(2), false};
+        Snapshot snapshot;
+        for (int session = 1; session <= 2; ++session) {
+            request.active = true;
+            submit(receiver, request);
+            until([&] {
+                return receiver.consume(snapshot) && snapshot.state == State::Streaming &&
+                       snapshot.generation == receiver.generation();
+            }, dense ? "C1 DenseBoost did not stream" : "C1 typical Standard did not stream");
+            require(std::string(snapshot.device.model.c_str()) == "C1M1" &&
+                    std::string(snapshot.device.scanMode.c_str()) == (dense ? "DenseBoost" : "Standard") &&
+                    std::string(snapshot.device.motorControl.c_str()) == "Device-managed (none)", "C1 metadata changed");
+            require(snapshot.nodeCount == C1PointsPerScan && snapshot.sampleCount == 720, "C1 full sweep or CHOP bin count changed");
+            const auto& sample = snapshot.samples[180]; // 90 degrees at default precision 2
+            const float distance = static_cast<float>(1000 + session) + (dense ? 0.f : 0.25f);
+            require(sample.angle == 90 && sample.distance == distance &&
+                    sample.quality == (dense ? 188.f : 200.f) && sample.flag == (dense ? 2.f : 0.f),
+                    "C1 90-degree sample did not reach output bins");
+
+            request.active = false;
+            submit(receiver, request);
+            until([&] {
+                return receiver.consume(snapshot) && snapshot.state == State::Idle &&
+                       snapshot.generation == receiver.generation();
+            }, "C1 did not stop and publish Idle");
+            std::lock_guard<std::mutex> lock(state->mutex);
+            const auto scanCommand = dense ? SL_LIDAR_CMD_EXPRESS_SCAN : SL_LIDAR_CMD_SCAN;
+            require(std::count(state->commands.begin(), state->commands.end(), scanCommand) == session &&
+                    state->commands.back() == SL_LIDAR_CMD_STOP && !state->streamStarted &&
+                    state->opens == session && state->closes == session, "C1 scan/STOP lifecycle changed");
+            require(state->dtr.empty() && state->speeds.empty(), "C1 sent legacy motor control");
+        }
+    }
+}
+
 void protocol() {
     std::atomic<bool> shutdown{false}; std::atomic<std::uint64_t> revision{0};
     Cancellation cancellation(shutdown, revision, 0);
@@ -457,7 +599,7 @@ void network() {
 } // namespace
 int main() {
     try {
-        bounds(); mailbox(); lifecycle(); protocol(); network();
+        bounds(); mailbox(); lifecycle(); protocol(); c1TypicalSerial(); network();
         std::cout << "Receiver bounds, mailbox, lifecycle and SDK protocol tests passed\n";
         return 0;
     } catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
