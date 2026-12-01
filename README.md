@@ -113,11 +113,15 @@ Mac arm64 and Windows x64 build/test/package jobs both passed in
 at code revision `aaf3c52`. The Windows job used **MSVC 19.44.35229.0** and ran the
 same receiver/protocol/loopback test executable. Both jobs uploaded plugin
 artifacts. [The workflow](.github/workflows/build.yml) retains strict checks.
-TD-host and all physical-device tests are pending. No real-C1 performance improvement or original crash root cause is
-claimed. The uncorrected `f26f13b` baud table is broken and is **not a safe C1
-benchmark reference**. Before a physical performance comparison, establish and
-record a working reference with a corrected bounds-checked baud mapping and
-identical baud/mode/settings; document any additional corrections and the exact
+TouchDesigner 2025.33230 on macOS arm64 passed a UDP loopback test with
+synthetic scans. The test covered Polar and Cartesian output at precision 1–4,
+Info CHOP and DAT, and the stale and inactive output paths.
+
+Physical-device tests are pending. No real-C1 performance improvement or original
+crash root cause is claimed. The uncorrected `f26f13b` baud table is broken and
+is **not a safe C1 benchmark reference**. Before a physical performance
+comparison, record a working reference with a corrected bounds-checked baud
+mapping and identical baud/mode/settings; document any additional corrections and the exact
 reference revision. An official SDK receiver can provide acquisition-only
 comparison, not a TD cook baseline. Alternatively, replay identical recorded
 input into both cook paths and label the result **synthetic**. No physical
